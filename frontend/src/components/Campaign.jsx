@@ -45,7 +45,7 @@ const Campaign = ({ volume, completionDate, hasRewarded, onClaimReward }) => {
                         TRADING MASTERS
                     </h1>
                     <p className="text-zinc-400 text-lg max-w-2xl mx-auto">
-                        Đua top volume - Nhận ngay USDT. Cơ hội trở thành trader xuất sắc nhất mùa!
+                        Trade đủ volume - Nhận ngay USDT. Cơ hội trở thành trader xuất sắc nhất mùa!
                     </p>
                     
                     {/* Countdown Timer */}
@@ -74,9 +74,8 @@ const Campaign = ({ volume, completionDate, hasRewarded, onClaimReward }) => {
                 {/* Progress Card */}
                 <div className="bg-[#1e2329] p-8 rounded-2xl border border-zinc-800 shadow-2xl flex flex-col md:flex-row items-center gap-8 relative overflow-hidden mb-8">
                      
-                     {/* LEFT: TOKEN IMAGE (Dimmed/Checked) */}
+                     {/* LEFT: TOKEN IMAGE */}
                      <div className="relative shrink-0">
-                         {/* Container cho Logo và Checkmark */}
                          <div className={`w-32 h-32 rounded-full flex items-center justify-center border-4 transition-all duration-500 ${
                              completionDate 
                              ? 'bg-zinc-700 border-zinc-600 shadow-none opacity-50 grayscale'
@@ -90,7 +89,6 @@ const Campaign = ({ volume, completionDate, hasRewarded, onClaimReward }) => {
                              />
                          </div>
                          
-                         {/* Checkmark được đặt bên ngoài */}
                          {completionDate && (
                              <div className="absolute inset-0 flex items-center justify-center z-20"> 
                                  <CheckCircle className="w-12 h-12 text-lime-400 p-1 shadow-lg border-2 border-lime-400 rounded-full bg-[#1e2329]"/>
@@ -125,7 +123,8 @@ const Campaign = ({ volume, completionDate, hasRewarded, onClaimReward }) => {
                              {completionDate ? (
                                  <div className="flex items-center gap-2 text-lime-400 animate-fade-in-up">
                                      <CheckCircle className="w-4 h-4" />
-                                     <span className="text-sm font-bold">Nhiệm vụ được ghi nhận hoàn thành lúc {completionDate}</span>
+                                     {/* ĐÃ SỬA TEXT THEO YÊU CẦU */}
+                                     <span className="text-sm font-bold">Phần thưởng được ghi nhận lúc {completionDate}</span>
                                  </div>
                              ) : (
                                  <span className="text-sm text-zinc-500 italic">
@@ -179,11 +178,12 @@ const Campaign = ({ volume, completionDate, hasRewarded, onClaimReward }) => {
                             <TrendingUp className="w-4 h-4" />
                             <span className="text-sm font-bold">Tổng thưởng</span>
                         </div>
-                        <div className="text-2xl font-bold text-white">$8,450</div>
+                        {/* ĐÃ SỬA TỔNG THƯỞNG */}
+                        <div className="text-2xl font-bold text-white">$10,000</div>
                     </div>
                 </div>
 
-                {/* RULES SECTION */}
+                {/* RULES SECTION (ĐÃ KHÔI PHỤC) */}
                 <div className="space-y-4">
                     <h3 className="text-2xl font-bold text-white text-center mb-8 uppercase tracking-wider bg-gradient-to-r from-white to-zinc-300 bg-clip-text text-transparent">
                         Thể lệ APT Trade to Earn
@@ -278,7 +278,7 @@ const Campaign = ({ volume, completionDate, hasRewarded, onClaimReward }) => {
                         Khi có tranh chấp xảy ra, mọi quyết định cuối cùng đều thuộc về sàn giao dịch."
                     </div>
                     <div className="mt-4 text-xs text-zinc-500">
-                        © 2024 ByAPT CEX. All rights reserved.
+                        © 2025 ByAPT CEX. All rights reserved.
                     </div>
                 </div>
             </div>

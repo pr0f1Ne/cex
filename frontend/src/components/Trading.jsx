@@ -1,628 +1,422 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createChart, ColorType, CandlestickSeries } from 'lightweight-charts';
-import { ChevronDown, ArrowUp, ArrowDown, History, Wallet, TrendingUp, TrendingDown } from 'lucide-react';
-import { TOKENS, TIMEFRAMES } from '../constants';
+import { ChevronDown, TrendingUp, TrendingDown, History, XCircle, RefreshCw } from 'lucide-react';
+import { TOKENS, TIMEFRAMES, API_URL } from '../constants';
 
-// Hàm hỗ trợ: Làm tròn xuống (Floor)
-const floorToFixed = (num, decimals) => {
-    const multiplier = Math.pow(10, decimals);
-    return (Math.floor(num * multiplier) / multiplier).toFixed(decimals);
-};
+const floorToFixed = (num, decimals) => (Math.floor(num * Math.pow(10, decimals)) / Math.pow(10, decimals)).toFixed(decimals);
 
-const TradeInput = ({ label, value, unit, onChange, type = "number" }) => (
+const TradeInput = ({ label, value, unit, onChange, onBlur, type = "number", disabled = false, placeholder = "0.00" }) => (
   <div className="mb-4">
-      <div className="flex justify-between mb-1">
-        <label className="text-[10px] text-zinc-400">{label}</label>
-      </div>
-      <div className="bg-[#1e2329] border border-zinc-700 rounded hover:border-zinc-500 focus-within:border-blue-500 transition-colors flex items-center px-3 h-10">
-        <input 
-            type={type} 
-            value={value} 
-            onChange={onChange} 
-            className="bg-transparent outline-none text-white font-mono font-medium text-sm w-full" 
-            placeholder="0.00"
-        />
+      <div className="flex justify-between mb-1"><label className="text-[10px] text-zinc-400 font-bold uppercase">{label}</label></div>
+      <div className={`bg-[#1e2329] border border-zinc-700 rounded hover:border-zinc-500 focus-within:border-blue-500 flex items-center px-3 h-10 ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}>
+        <input type={type} value={value} onChange={onChange} onBlur={onBlur} disabled={disabled} className="bg-transparent outline-none text-white font-mono font-medium text-sm w-full disabled:cursor-not-allowed" placeholder={placeholder} />
         <span className="text-xs text-zinc-500 font-bold ml-2">{unit}</span>
       </div>
   </div>
 );
 
-const Trading = ({ 
-    user, handleLogin,
-    currentSymbol, setCurrentSymbol, 
-    timeframe, setTimeframe, 
-    currentPrice, priceChange, 
-    wallet, setWallet, setVolume,
-    tradeHistory, setTradeHistory
-}) => {
-    
+const Trading = ({ token, user, handleConnectWallet, currentSymbol, setCurrentSymbol, timeframe, setTimeframe, currentPrice, priceChange, wallet, setWallet, setVolume, tradeHistory, setTradeHistory }) => {
+    // --- STATE ---
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [tradeSide, setTradeSide] = useState('buy');
     const [priceInput, setPriceInput] = useState('');
     const [amountInput, setAmountInput] = useState('');
     const [sliderValue, setSliderValue] = useState(0); 
-    const [priceChange24h, setPriceChange24h] = useState(0);
-    const [isLoading24h, setIsLoading24h] = useState(false);
-    const [showHistory, setShowHistory] = useState(false);
     const [orderType, setOrderType] = useState('limit');
+    const [displayChange, setDisplayChange] = useState(0);
+    const [showHistory, setShowHistory] = useState(false); // Mặc định hiện Lệnh mở để check
+    
+    // Data State
+    const [openOrders, setOpenOrders] = useState([]);
+    const [orderBook, setOrderBook] = useState({ asks: [], bids: [], maxVol: 1 }); // Visual Only
 
     const chartContainerRef = useRef(null);
     const chartRef = useRef(null);
     const seriesRef = useRef(null);
 
-    // Auto-set current price when it changes
+    // --- 1. DATA POLLING (QUAN TRỌNG: Thay thế cho logic khớp lệnh local) ---
+    // Tự động tải lại dữ liệu mỗi 3 giây để cập nhật trạng thái lệnh từ Backend
     useEffect(() => {
-        if(currentPrice && (!priceInput || parseFloat(priceInput) === 0)) {
+        if (!token) return;
+
+        const syncData = async () => {
+            try {
+                // 1. Lấy Lệnh mở (Open Orders)
+                const resOpen = await fetch(`${API_URL}/trade/open-orders`, { headers: { 'Authorization': `Bearer ${token}` } });
+                if (resOpen.ok) {
+                    const dataOpen = await resOpen.json();
+                    setOpenOrders(dataOpen);
+                }
+
+                // 2. Lấy Lịch sử (History)
+                const resHist = await fetch(`${API_URL}/trade/history`, { headers: { 'Authorization': `Bearer ${token}` } });
+                if (resHist.ok) {
+                    const dataHist = await resHist.json();
+                    setTradeHistory(dataHist);
+                }
+            } catch (e) { console.error("Sync error:", e); }
+        };
+
+        syncData(); // Gọi ngay lần đầu
+        const interval = setInterval(syncData, 3000); // Gọi định kỳ 3s
+        return () => clearInterval(interval);
+    }, [token, currentSymbol]); // Reset khi đổi Token hoặc User
+
+    // --- 2. LOGIC ORDER BOOK GIẢ LẬP (VISUAL ONLY - Không ảnh hưởng logic) ---
+    useEffect(() => {
+        if (!currentPrice) return;
+        
+        // Tạo lại OrderBook nếu giá lệch quá xa (đổi coin)
+        if (orderBook.asks.length === 0 || Math.abs(orderBook.asks[0]?.price - currentPrice) > currentPrice * 0.05) {
+            const spread = currentPrice * 0.0005;
+            const asks = Array.from({ length: 20 }, (_, i) => ({ price: parseFloat((currentPrice + (i + 1) * spread).toFixed(3)), amount: parseFloat((Math.random() * 5 + 0.5).toFixed(4)) })).sort((a,b) => b.price - a.price); 
+            const bids = Array.from({ length: 20 }, (_, i) => ({ price: parseFloat((currentPrice - (i + 1) * spread).toFixed(3)), amount: parseFloat((Math.random() * 5 + 0.5).toFixed(4)) })).sort((a,b) => b.price - a.price); 
+            const maxVol = Math.max(...asks.map(a => a.amount), ...bids.map(b => b.amount));
+            setOrderBook({ asks, bids, maxVol });
+        }
+
+        // Hiệu ứng nhảy số nhẹ
+        const interval = setInterval(() => {
+            setOrderBook(prev => {
+                const newAsks = prev.asks.map(a => ({...a, amount: Math.max(0.1, a.amount + (Math.random()-0.5))}));
+                const newBids = prev.bids.map(b => ({...b, amount: Math.max(0.1, b.amount + (Math.random()-0.5))}));
+                return { ...prev, asks: newAsks, bids: newBids };
+            });
+        }, 2000);
+        return () => clearInterval(interval);
+    }, [currentPrice, currentSymbol]);
+
+    // --- 3. ĐẶT LỆNH (GỌI API) ---
+    const executeTrade = async () => {
+        const inputPrice = orderType === 'market' ? currentPrice : parseFloat(priceInput);
+        let amount = parseFloat(amountInput);
+        if (!inputPrice || !amount) return;
+
+        try {
+            const res = await fetch(`${API_URL}/trade/order`, {
+                method: 'POST',
+                headers: { 
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    symbol: currentSymbol,
+                    side: tradeSide,
+                    type: orderType,
+                    price: inputPrice,
+                    amount: amount,
+                    marketPrice: currentPrice // Backend cần giá này để khớp Market Order
+                })
+            });
+
+            const data = await res.json();
+            if (res.ok) {
+                setWallet(data.wallet); // Update ví ngay
+                // Không cần setOpenOrders thủ công vì useEffect Polling sẽ tự update sau 3s
+                // Tuy nhiên để UX mượt, ta có thể fetch lại ngay lập tức:
+                const resOpen = await fetch(`${API_URL}/trade/open-orders`, { headers: { 'Authorization': `Bearer ${token}` } });
+                if(resOpen.ok) setOpenOrders(await resOpen.json());
+
+                setAmountInput('');
+                setSliderValue(0);
+                alert(data.message || "Đặt lệnh thành công!");
+            } else {
+                alert(data.error);
+            }
+        } catch (e) { alert("Lỗi kết nối Server"); }
+    };
+
+    // --- 4. HỦY LỆNH ---
+    const cancelOrder = async (id) => {
+        try {
+            const res = await fetch(`${API_URL}/trade/cancel`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify({ orderId: id })
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setWallet(data.wallet);
+                // Update list ngay lập tức
+                setOpenOrders(prev => prev.filter(o => o._id !== id));
+                setTradeHistory(data.tradeHistory);
+            } else {
+                alert(data.error);
+            }
+        } catch (e) { alert("Lỗi hủy lệnh"); }
+    };
+
+    useEffect(() => {
+        if (!token || !currentPrice || openOrders.length === 0) return;
+
+        const checkMatching = async () => {
+            try {
+                const res = await fetch(`${API_URL}/trade/check-orders`, {
+                    method: 'POST',
+                    headers: { 
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        symbol: currentSymbol,
+                        currentPrice: currentPrice
+                    })
+                });
+                
+                const data = await res.json();
+                
+                // Nếu backend trả về dữ liệu mới (có lệnh vừa khớp) -> Cập nhật State
+                if (data.wallet) {
+                    setWallet(data.wallet);
+                    setOpenOrders(data.openOrders);
+                    setTradeHistory(data.tradeHistory);
+                    playChaChing(); // Ting ting!
+                }
+            } catch (e) { console.error("Auto match error", e); }
+        };
+
+        // Chạy mỗi 5 giây hoặc khi giá thay đổi
+        const interval = setInterval(checkMatching, 5000);
+        return () => clearInterval(interval);
+
+    }, [token, currentPrice, currentSymbol, openOrders.length]);
+
+    // --- UI HELPERS ---
+    useEffect(() => {
+        if(orderType === 'limit' && currentPrice && (!priceInput || parseFloat(priceInput) === 0)) {
             setPriceInput(currentPrice.toFixed(3));
         }
-    }, [currentPrice]);
+    }, [currentPrice, orderType]);
 
-    // Fetch 24h price change from Binance
-    const fetch24hPriceChange = async (symbol) => {
-        setIsLoading24h(true);
-        try {
-            const response = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${symbol}USDT`);
-            if (!response.ok) throw new Error('Failed to fetch 24h data');
-            
-            const data = await response.json();
-            const changePercent = parseFloat(data.priceChangePercent);
-            setPriceChange24h(changePercent);
-        } catch (error) {
-            console.error('Error fetching 24h price change:', error);
-            setPriceChange24h(priceChange || 0);
-        } finally {
-            setIsLoading24h(false);
-        }
-    };
-
-    // Fetch 24h data when symbol changes
-    useEffect(() => {
-        if (currentSymbol) {
-            fetch24hPriceChange(currentSymbol);
-        }
-    }, [currentSymbol]);
-
-    // Refresh 24h data periodically
-    useEffect(() => {
-        const interval = setInterval(() => {
-            if (currentSymbol) {
-                fetch24hPriceChange(currentSymbol);
-            }
-        }, 30000);
-
-        return () => clearInterval(interval);
-    }, [currentSymbol]);
-
-    // Calculate max balance based on trade side
-    const maxBalance = useMemo(() => {
-        if (tradeSide === 'buy') return wallet.usdt || 0;
-        return wallet[currentSymbol.toLowerCase()] || 0;
-    }, [tradeSide, wallet, currentSymbol]);
-
-    // Handle slider change
-    const handleSliderChange = (e) => {
+   const handleSliderChange = (e) => {
         const percent = parseFloat(e.target.value);
         setSliderValue(percent);
-        if (!priceInput || parseFloat(priceInput) === 0) return;
-        let newAmount = 0;
+        
+        // Giá hiện tại (Limit hoặc Market)
+        const p = orderType === 'market' ? currentPrice : parseFloat(priceInput);
+        
+        // Tính số dư tối đa
+        // Nếu Mua: Dùng USDT. Nếu Bán: Dùng Token (APT, BTC...)
+        const maxBalance = tradeSide === 'buy' 
+            ? parseFloat(wallet.usdt || 0) 
+            : parseFloat(wallet[currentSymbol.toLowerCase()] || 0);
+
+        if (maxBalance <= 0) return setAmountInput(0);
+
+        let amountCalc = 0;
+
         if (tradeSide === 'buy') {
-            const usdtAmount = maxBalance * (percent / 100);
-            newAmount = usdtAmount / parseFloat(priceInput);
+            // MUA: (Tổng USDT * % / 100) / Giá = Số lượng Token
+            if (p > 0) amountCalc = (maxBalance * percent / 100) / p;
         } else {
-            newAmount = maxBalance * (percent / 100);
+            // BÁN: Tổng Token * % / 100 = Số lượng Token (KHÔNG CHIA CHO GIÁ)
+            amountCalc = maxBalance * percent / 100;
         }
-        setAmountInput(newAmount > 0 ? floorToFixed(newAmount, 4) : '');
+
+        setAmountInput(floorToFixed(amountCalc, 4));
     };
 
-    const handleAmountChange = (e) => {
-        setAmountInput(e.target.value);
-    };
+    const handleAmountChange = (e) => setAmountInput(e.target.value);
+    const switchSide = (side) => { setTradeSide(side); setAmountInput(''); setSliderValue(0); };
+    const handlePriceBlur = () => { const v = parseFloat(priceInput); if(!isNaN(v)) setPriceInput(v.toFixed(3)); };
 
-    const switchSide = (side) => {
-        setTradeSide(side);
-        setAmountInput('');
-        setSliderValue(0);
-    };
+    // --- CHART ---
+    
+    useEffect(() => {
+        
+        const fetchData = async () => {
+            try {
+                const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${currentSymbol}USDT&interval=${timeframe}&limit=100`);
+                const data = await res.json();
+                if (data && data.length > 0) {
+                    const last = data[data.length-1];
+                    const change = ((last[4] - last[1]) / last[1]) * 100;
+                    setDisplayChange(change);
+                    if(seriesRef.current) seriesRef.current.setData(data.map(d => ({ time: d[0]/1000, open: parseFloat(d[1]), high: parseFloat(d[2]), low: parseFloat(d[3]), close: parseFloat(d[4]) })));
+                }
+            } catch (e) {}
+        };
+        fetchData();
+        const interval = setInterval(fetchData, 3000); 
+        return () => clearInterval(interval);
+    }, [currentSymbol, timeframe]);
 
-    // Generate mock order book data
-    const orderBookData = useMemo(() => {
-        const asks = [...Array(14)].map((_, i) => {
-            const price = (currentPrice + (14 - i) * (currentPrice * 0.0002)).toFixed(3);
-            const rawAmount = Math.random() * 2 + 0.1;
-            return { price, amount: rawAmount.toFixed(4), rawAmount };
-        });
-        const bids = [...Array(14)].map((_, i) => {
-            const price = (currentPrice - (i + 1) * (currentPrice * 0.0002)).toFixed(3);
-            const rawAmount = Math.random() * 5 + 0.5; 
-            return { price, amount: rawAmount.toFixed(4), rawAmount };
-        });
-        const maxAskVol = Math.max(...asks.map(a => a.rawAmount));
-        const maxBidVol = Math.max(...bids.map(b => b.rawAmount));
-        return { asks, bids, maxAskVol, maxBidVol };
-    }, [currentPrice]);
+    const finalPriceChange = priceChange !== 0 ? priceChange : displayChange;
 
-    // Chart initialization and data fetching
     useEffect(() => {
         if (!chartContainerRef.current) return;
         chartContainerRef.current.innerHTML = '';
         const chart = createChart(chartContainerRef.current, {
-            layout: { 
-                background: { type: ColorType.Solid, color: '#09090b' }, 
-                textColor: '#d4d4d8',
-                fontSize: 12
-            },
-            grid: { 
-                vertLines: { color: '#1e2329', style: 1 }, 
-                horzLines: { color: '#1e2329', style: 1 } 
-            },
-            width: chartContainerRef.current.clientWidth, 
-            height: chartContainerRef.current.clientHeight, 
+            layout: { background: { type: ColorType.Solid, color: '#09090b' }, textColor: '#d4d4d8', fontSize: 12 },
+            grid: { vertLines: { color: '#1e2329' }, horzLines: { color: '#1e2329' } },
+            width: chartContainerRef.current.clientWidth, height: chartContainerRef.current.clientHeight, 
+            
+            // --- SỬA PHẦN NÀY ĐỂ HIỆN THỜI GIAN ---
             timeScale: { 
                 visible: true, 
-                timeVisible: true, 
-                secondsVisible: false, 
                 borderColor: '#27272a', 
-                rightOffset: 12, 
-                barSpacing: 8, 
-                fixLeftEdge: true, 
-                fixRightEdge: true,
-                borderVisible: true
+                timeVisible: true, // Hiện giờ:phút cho khung thời gian nhỏ (< 1D)
+                secondsVisible: false,
+                rightOffset: 12 
             },
-            rightPriceScale: { 
-                borderColor: '#27272a', 
-                scaleMargins: { top: 0.1, bottom: 0.1 },
-                borderVisible: true,
-                entireTextOnly: true
-            },
-            crosshair: {
-                mode: 1,
-            },
+            rightPriceScale: { borderColor: '#27272a' },
         });
-        
-        const series = chart.addSeries(CandlestickSeries, { 
-            upColor: '#2ebd85', 
-            downColor: '#f6465d', 
-            borderVisible: false, 
-            wickUpColor: '#2ebd85', 
-            wickDownColor: '#f6465d',
-            priceFormat: {
-                type: 'price',
-                precision: 4,
-                minMove: 0.0001,
-            }
-        });
-        
-        chartRef.current = chart;
-        seriesRef.current = series;
-
-        // Fetch chart data from Binance
-        const fetchInitialData = async () => {
-             try {
-                const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${currentSymbol}USDT&interval=${timeframe}&limit=150`);
-                const data = await res.json();
-                const candles = data.map(d => ({ 
-                    time: d[0] / 1000, 
-                    open: parseFloat(d[1]), 
-                    high: parseFloat(d[2]), 
-                    low: parseFloat(d[3]), 
-                    close: parseFloat(d[4]) 
-                }));
-                series.setData(candles);
-                
-                // Auto scale time scale to fit data
-                chart.timeScale().fitContent();
-             } catch(e) {
-                 console.error("Error fetching chart data:", e);
-             }
-        };
-        
-        fetchInitialData();
-
-        // Handle chart resizing
-        const resizeObserver = new ResizeObserver(entries => {
-            if (entries.length === 0 || entries[0].target !== chartContainerRef.current) return;
-            const newRect = entries[0].contentRect;
-            chart.applyOptions({ width: newRect.width, height: newRect.height });
-        });
-        
-        resizeObserver.observe(chartContainerRef.current);
-        
-        return () => { 
-            resizeObserver.disconnect(); 
-            chart.remove(); 
-        };
+        const series = chart.addSeries(CandlestickSeries, { upColor: '#2ebd85', downColor: '#f6465d' });
+        chartRef.current = chart; seriesRef.current = series;
+        const obs = new ResizeObserver(e => { if(e[0]) chart.applyOptions({ width: e[0].contentRect.width, height: e[0].contentRect.height }); });
+        obs.observe(chartContainerRef.current);
+        return () => { obs.disconnect(); chart.remove(); };
     }, [currentSymbol, timeframe]);
 
-    // Handle trade execution
-    const handleTrade = () => {
-        const price = parseFloat(priceInput);
-        const amount = parseFloat(amountInput);
-        if (!price || !amount) return;
-        const total = price * amount;
-        
-        const EPSILON = 0.0001;
-
-        if (tradeSide === 'buy') {
-            if (total > wallet.usdt + EPSILON) return alert("Số dư USDT không đủ!");
-            const newUsdt = Math.max(0, wallet.usdt - total);
-            const newCoin = (wallet[currentSymbol.toLowerCase()] || 0) + amount;
-            setWallet(prev => ({ ...prev, usdt: newUsdt, [currentSymbol.toLowerCase()]: newCoin }));
-            
-            // Add to trade history
-            const tradeRecord = {
-                id: Date.now(),
-                symbol: currentSymbol,
-                side: 'BUY',
-                price: price,
-                amount: amount,
-                total: total,
-                time: new Date().toLocaleTimeString('vi-VN'),
-                date: new Date().toLocaleDateString('vi-VN'),
-                type: orderType
-            };
-            setTradeHistory(prev => [tradeRecord, ...prev.slice(0, 49)]); // Keep last 50 trades
-            
-            // Add to volume for APT trades
-            if (currentSymbol === 'APT') {
-                setVolume(prev => prev + total);
-            }
-            
-            alert(`✅ Đã mua ${amount} ${currentSymbol} với giá $${price}`);
-        } else {
-            const currentCoinBalance = wallet[currentSymbol.toLowerCase()] || 0;
-            if (amount > currentCoinBalance + EPSILON) return alert(`Số dư ${currentSymbol} không đủ!`);
-            const newUsdt = wallet.usdt + total;
-            const newCoin = Math.max(0, currentCoinBalance - amount);
-            setWallet(prev => ({ ...prev, usdt: newUsdt, [currentSymbol.toLowerCase()]: newCoin }));
-            
-            // Add to trade history
-            const tradeRecord = {
-                id: Date.now(),
-                symbol: currentSymbol,
-                side: 'SELL',
-                price: price,
-                amount: amount,
-                total: total,
-                time: new Date().toLocaleTimeString('vi-VN'),
-                date: new Date().toLocaleDateString('vi-VN'),
-                type: orderType
-            };
-            setTradeHistory(prev => [tradeRecord, ...prev.slice(0, 49)]); // Keep last 50 trades
-            
-            // Add to volume for APT trades
-            if (currentSymbol === 'APT') {
-                setVolume(prev => prev + total);
-            }
-            
-            alert(`✅ Đã bán ${amount} ${currentSymbol} với giá $${price}`);
-        }
-
-        setAmountInput('');
-        setSliderValue(0);
-    };
-
-    // Quick price buttons
-    const quickPriceButtons = [0.5, 1, 2, 5];
-    const handleQuickPrice = (multiplier) => {
-        if (currentPrice) {
-            const newPrice = tradeSide === 'buy' 
-                ? currentPrice * (1 - multiplier/100)
-                : currentPrice * (1 + multiplier/100);
-            setPriceInput(newPrice.toFixed(4));
-        }
-    };
+    const estimatedTotal = (parseFloat(orderType === 'market' ? currentPrice : priceInput || 0) * parseFloat(amountInput || 0)).toFixed(2);
 
     return (
         <div className="w-full h-full flex flex-col bg-[#09090b]">
-            <div className="flex-1 border-b border-zinc-800 grid grid-cols-1 lg:grid-cols-5">
-                {/* CHART SECTION */}
+            <div className="h-[75%] border-b border-zinc-800 grid grid-cols-1 lg:grid-cols-5 overflow-hidden">
+                {/* 1. CHART */}
                 <div className="lg:col-span-3 flex flex-col border-r border-zinc-800 overflow-hidden">
-                    <div className="h-10 px-4 flex items-center justify-between border-b border-zinc-800 bg-[#09090b] shrink-0">
-                        <div className="flex items-center gap-4">
-                            <div className="relative group cursor-pointer">
-                                <div className="flex items-center gap-1 font-bold text-lg hover:text-blue-500" onClick={() => setIsMenuOpen(!isMenuOpen)}>
+                    <div className="h-12 px-4 flex items-center justify-between border-b border-zinc-800 bg-[#09090b] shrink-0">
+                        <div className="flex items-center gap-6">
+                            <div className="relative group cursor-pointer z-50">
+                                <div className="flex items-center gap-2 font-bold text-xl text-white hover:text-blue-500 transition-colors" onClick={() => setIsMenuOpen(!isMenuOpen)}>
                                     {currentSymbol}/USDT <ChevronDown className="w-4 h-4 text-zinc-500"/>
                                 </div>
                                 {isMenuOpen && (
-                                    <div className="absolute top-full left-0 mt-1 w-48 bg-[#1e2329] border border-zinc-700 rounded-lg shadow-xl py-1 z-50">
+                                    <div className="absolute top-full left-0 mt-2 w-56 bg-[#1e2329] border border-zinc-700 rounded-lg shadow-2xl py-2">
                                         {TOKENS.map(t => (
-                                            <div 
-                                                key={t.symbol} 
-                                                onClick={() => {
-                                                    setCurrentSymbol(t.symbol); 
-                                                    setIsMenuOpen(false);
-                                                }} 
-                                                className="px-4 py-2 hover:bg-zinc-800 text-sm font-medium cursor-pointer flex justify-between items-center transition-colors"
-                                            >
-                                                <div className="flex items-center gap-2">
-                                                    <div className="w-5 h-5 rounded-full bg-zinc-700 flex items-center justify-center text-[10px] font-bold">
-                                                        {t.symbol[0]}
-                                                    </div>
-                                                    <span>{t.symbol}</span>
-                                                </div>
-                                                <span className="text-zinc-500 text-xs">{t.name}</span>
+                                            <div key={t.symbol} onClick={() => {setCurrentSymbol(t.symbol); setIsMenuOpen(false);}} className="px-4 py-3 hover:bg-zinc-800 cursor-pointer flex justify-between">
+                                                <span className="font-bold text-white">{t.symbol}</span><span className="text-zinc-500 text-xs">{t.name}</span>
                                             </div>
                                         ))}
                                     </div>
                                 )}
                             </div>
-                            <div className="flex items-center gap-2">
-                                <span className={`text-lg font-bold ${priceChange >= 0 ? 'text-[#2ebd85]' : 'text-[#f6465d]'}`}>
-                                    ${currentPrice.toFixed(3)}
-                                </span>
-                                
-                                {/* 24H PRICE CHANGE */}
-                                {isLoading24h ? (
-                                    <div className="text-xs text-zinc-500 bg-zinc-800 px-2 py-1 rounded animate-pulse">
-                                        ...
-                                    </div>
-                                ) : (
-                                    <div className={`flex items-center gap-1 text-xs font-bold px-2 py-1 rounded ${
-                                        priceChange24h >= 0 
-                                            ? 'text-[#2ebd85] bg-[#2ebd85]/10' 
-                                            : 'text-[#f6465d] bg-[#f6465d]/10'
-                                    }`}>
-                                        {priceChange24h >= 0 ? (
-                                            <TrendingUp className="w-3 h-3" />
-                                        ) : (
-                                            <TrendingDown className="w-3 h-3" />
-                                        )}
-                                        {Math.abs(priceChange24h).toFixed(2)}%
-                                    </div>
-                                )}
+                            <div className="flex items-center gap-3">
+                                <span className={`text-xl font-bold font-mono ${finalPriceChange >= 0 ? 'text-[#2ebd85]' : 'text-[#f6465d]'}`}>{currentPrice.toFixed(3)}</span>
+                                <div className={`flex items-center gap-1 text-xs font-bold px-2 py-1 rounded ${finalPriceChange >= 0 ? 'text-[#2ebd85] bg-[#2ebd85]/10' : 'text-[#f6465d] bg-[#f6465d]/10'}`}>
+                                    {finalPriceChange >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />} {Math.abs(finalPriceChange).toFixed(2)}%
+                                </div>
                             </div>
                         </div>
-                        <div className="flex gap-1">
-                            {TIMEFRAMES.map(tf => (
-                                <button 
-                                    key={tf.value} 
-                                    onClick={() => setTimeframe(tf.value)} 
-                                    className={`px-3 py-1 text-xs font-bold rounded transition-colors ${
-                                        timeframe === tf.value ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50'
-                                    }`}
-                                >
-                                    {tf.label}
-                                </button>
-                            ))}
-                        </div>
+                        <div className="flex gap-1">{TIMEFRAMES.map(tf => (<button key={tf.value} onClick={() => setTimeframe(tf.value)} className={`px-3 py-1 text-xs font-bold rounded transition-colors ${timeframe === tf.value ? 'bg-zinc-700 text-white' : 'text-zinc-500 hover:text-zinc-300'}`}>{tf.label}</button>))}</div>
                     </div>
                     <div className="flex-1 w-full h-full min-h-0 bg-[#09090b]" ref={chartContainerRef}></div>
                 </div>
 
-                {/* ORDER BOOK SECTION */}
+                {/* 2. ORDER BOOK */}
                 <div className="lg:col-span-1 hidden lg:flex flex-col border-r border-zinc-800 bg-[#09090b]">
-                    <div className="h-10 px-3 flex items-center text-xs font-bold text-zinc-400 border-b border-zinc-800 shrink-0">
-                        Sổ lệnh
-                    </div>
-                    <div className="px-3 py-2 flex justify-between text-[10px] text-zinc-500 font-bold uppercase shrink-0">
-                        <span>Giá (USDT)</span>
-                        <span>Số lượng ({currentSymbol})</span>
-                    </div>
-                    <div className="flex-1 overflow-hidden flex flex-col">
-                        {/* ASKS (Bán) */}
+                    <div className="h-10 px-3 flex items-center justify-between text-xs text-zinc-400 font-bold border-b border-zinc-800 bg-[#09090b]"><span>Giá (USDT)</span><span>Số lượng ({currentSymbol})</span></div>
+                    <div className="flex-1 overflow-hidden flex flex-col font-mono text-xs">
                         <div className="flex-1 flex flex-col justify-end pb-1 gap-0.5">
-                            {orderBookData.asks.slice().reverse().map((ask, i) => (
-                                <div key={i} className="flex justify-between px-3 text-xs font-mono cursor-pointer hover:bg-zinc-800/50 relative group transition-colors">
-                                    <div className="absolute right-0 top-0 h-full bg-[#f6465d]/10" style={{width: `${(ask.rawAmount / orderBookData.maxAskVol) * 100}%`}}></div>
-                                    <span className="text-[#f6465d] relative z-10 font-medium">{ask.price}</span>
-                                    <span className="text-zinc-400 relative z-10">{ask.amount}</span>
+                            {orderBook.asks.slice().reverse().map((ask, i) => (
+                                <div key={i} className="flex justify-between items-center px-3 py-0.5 hover:bg-[#1e2329] relative cursor-pointer">
+                                    <div className="absolute right-0 top-0 h-full bg-red-500/20 transition-all duration-300 z-0" style={{width: `${(ask.amount / orderBook.maxVol) * 100}%`}}></div>
+                                    <span className="text-[#f6465d] relative z-10">{ask.price.toFixed(3)}</span>
+                                    <span className="text-zinc-400 relative z-10">{ask.amount.toFixed(4)}</span>
                                 </div>
                             ))}
                         </div>
-                        
-                        {/* CURRENT PRICE IN ORDER BOOK */}
-                        <div className="py-3 flex flex-col items-center justify-center gap-1 border-y border-zinc-800 bg-[#1e2329]/30 shrink-0">
-                            <div className="flex items-center gap-2">
-                                <span className={`text-base font-bold ${priceChange >= 0 ? 'text-[#2ebd85]' : 'text-[#f6465d]'}`}>
-                                    ${currentPrice.toFixed(3)}
-                                </span>
-                                {isLoading24h ? (
-                                    <div className="text-xs text-zinc-500 bg-zinc-800 px-2 py-1 rounded animate-pulse">
-                                        ...
-                                    </div>
-                                ) : (
-                                    <div className={`flex items-center gap-1 text-xs font-bold px-2 py-1 rounded ${
-                                        priceChange24h >= 0 
-                                            ? 'text-[#2ebd85] bg-[#2ebd85]/10' 
-                                            : 'text-[#f6465d] bg-[#f6465d]/10'
-                                    }`}>
-                                        {priceChange24h >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                                        {Math.abs(priceChange24h).toFixed(2)}%
-                                    </div>
-                                )}
-                            </div>
-                            <div className="text-[10px] text-zinc-500">Spread: {(currentPrice * 0.0002).toFixed(4)}</div>
+                        <div className="py-3 flex items-center justify-center border-y border-zinc-800 bg-[#1e2329]/50 shrink-0">
+                            <span className={`text-lg font-bold ${finalPriceChange >= 0 ? 'text-[#2ebd85]' : 'text-[#f6465d]'}`}>{currentPrice.toFixed(3)}</span>
                         </div>
-                        
-                        {/* BIDS (Mua) */}
                         <div className="flex-1 flex flex-col pt-1 gap-0.5">
-                            {orderBookData.bids.map((bid, i) => (
-                                <div key={i} className="flex justify-between px-3 text-xs font-mono cursor-pointer hover:bg-zinc-800/50 relative group transition-colors">
-                                    <div className="absolute right-0 top-0 h-full bg-[#2ebd85]/10" style={{width: `${(bid.rawAmount / orderBookData.maxBidVol) * 100}%`}}></div>
-                                    <span className="text-[#2ebd85] relative z-10 font-medium">{bid.price}</span>
-                                    <span className="text-zinc-400 relative z-10">{bid.amount}</span>
+                            {orderBook.bids.map((bid, i) => (
+                                <div key={i} className="flex justify-between items-center px-3 py-0.5 hover:bg-[#1e2329] relative cursor-pointer">
+                                    <div className="absolute right-0 top-0 h-full bg-green-500/20 transition-all duration-300 z-0" style={{width: `${(bid.amount / orderBook.maxVol) * 100}%`}}></div>
+                                    <span className="text-[#2ebd85] relative z-10">{bid.price.toFixed(3)}</span>
+                                    <span className="text-zinc-400 relative z-10">{bid.amount.toFixed(4)}</span>
                                 </div>
                             ))}
                         </div>
                     </div>
                 </div>
 
-                {/* TRADE FORM SECTION */}
-                <div className="lg:col-span-1 flex flex-col bg-[#09090b] border-l border-zinc-800">
-                    <div className="flex border-b border-zinc-800 shrink-0">
-                        <button 
-                            onClick={() => switchSide('buy')} 
-                            className={`flex-1 py-3 text-sm font-bold border-b-2 transition-colors ${
-                                tradeSide === 'buy' ? 'text-[#2ebd85] border-[#2ebd85] bg-[#2ebd85]/5' : 'text-zinc-500 border-transparent hover:text-zinc-300'
-                            }`}
-                        >
-                            Mua/Long
-                        </button>
-                        <button 
-                            onClick={() => switchSide('sell')} 
-                            className={`flex-1 py-3 text-sm font-bold border-b-2 transition-colors ${
-                                tradeSide === 'sell' ? 'text-[#f6465d] border-[#f6465d] bg-[#f6465d]/5' : 'text-zinc-500 border-transparent hover:text-zinc-300'
-                            }`}
-                        >
-                            Bán/Short
-                        </button>
+                {/* 3. TRADE FORM */}
+                <div className="lg:col-span-1 flex flex-col p-4 bg-[#09090b]">
+                    <div className="flex mb-4 bg-zinc-900 rounded p-1">
+                        <button onClick={() => switchSide('buy')} className={`flex-1 py-2 text-sm font-bold rounded transition-colors ${tradeSide === 'buy' ? 'bg-[#2ebd85] text-white' : 'text-zinc-500 hover:text-zinc-300'}`}>Mua/Long</button>
+                        <button onClick={() => switchSide('sell')} className={`flex-1 py-2 text-sm font-bold rounded transition-colors ${tradeSide === 'sell' ? 'text-[#f6465d] text-white' : 'text-zinc-500 hover:text-zinc-300'}`}>Bán/Short</button>
                     </div>
                     
-                    <div className="p-4 flex-1 overflow-y-auto">
-                        {/* Order Type Selection */}
-                        <div className="flex gap-1 mb-4 p-1 bg-zinc-900 rounded-lg">
-                            {['limit', 'market'].map(type => (
-                                <button
-                                    key={type}
-                                    onClick={() => setOrderType(type)}
-                                    className={`flex-1 py-2 text-xs font-bold rounded transition-colors ${
-                                        orderType === type 
-                                            ? 'bg-zinc-700 text-white' 
-                                            : 'text-zinc-500 hover:text-zinc-300'
-                                    }`}
-                                >
-                                    {type === 'limit' ? 'Giới hạn' : 'Thị trường'}
-                                </button>
-                            ))}
-                        </div>
-                        
-                        {orderType === 'limit' && (
-                            <TradeInput 
-                                label="Giá (USDT)" 
-                                value={priceInput} 
-                                onChange={(e) => setPriceInput(e.target.value)} 
-                                unit="USDT" 
-                            />
-                        )}
-                        
-                        <TradeInput 
-                            label="Số lượng" 
-                            value={amountInput} 
-                            onChange={handleAmountChange} 
-                            unit={currentSymbol} 
-                        />
-                        
-                        {/* Quick Price Buttons */}
-                        {orderType === 'limit' && (
-                            <div className="flex gap-2 mb-4">
-                                {quickPriceButtons.map(multiplier => (
-                                    <button
-                                        key={multiplier}
-                                        onClick={() => handleQuickPrice(multiplier)}
-                                        className="flex-1 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded transition-colors"
-                                    >
-                                        {multiplier}%
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                        
-                        {/* Amount Slider */}
-                        <div className="mb-6">
-                            <input 
-                                type="range" 
-                                min="0" 
-                                max="100" 
-                                value={sliderValue} 
-                                onChange={handleSliderChange} 
-                                className={`w-full h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer ${
-                                    tradeSide === 'buy' ? 'accent-[#2ebd85]' : 'accent-[#f6465d]'
-                                }`} 
-                            />
-                            <div className="flex justify-between mt-2 text-[10px] text-zinc-500 font-mono">
-                                <span>0%</span>
-                                <span>25%</span>
-                                <span>50%</span>
-                                <span>75%</span>
-                                <span>100%</span>
-                            </div>
-                        </div>
-                        
-                        {/* Trade Info */}
-                        <div className="mb-4 space-y-2 p-3 bg-zinc-900/50 rounded-lg">
-                            <div className="flex justify-between text-xs">
-                                <span className="text-zinc-500">Khả dụng</span>
-                                <span className="text-white font-medium">
-                                    {tradeSide === 'buy' 
-                                        ? `${wallet.usdt.toLocaleString('en-US', {maximumFractionDigits: 2})} USDT` 
-                                        : `${(wallet[currentSymbol.toLowerCase()] || 0).toLocaleString('en-US', {maximumFractionDigits: 4})} ${currentSymbol}`
-                                    }
-                                </span>
-                            </div>
-                            <div className="flex justify-between text-xs">
-                                <span className="text-zinc-500">Tổng</span>
-                                <span className="text-white font-medium">
-                                    ${(parseFloat(priceInput || 0) * parseFloat(amountInput || 0)).toFixed(2)} USDT
-                                </span>
-                            </div>
-                            <div className="flex justify-between text-xs">
-                                <span className="text-zinc-500">Phí (0.1%)</span>
-                                <span className="text-zinc-400">
-                                    ${((parseFloat(priceInput || 0) * parseFloat(amountInput || 0)) * 0.001).toFixed(4)}
-                                </span>
-                            </div>
-                        </div>
-                        
-                        {/* Trade Button */}
-                        {user ? (
-                            <button 
-                                onClick={handleTrade} 
-                                disabled={!amountInput || parseFloat(amountInput) <= 0}
-                                className={`w-full py-3 rounded font-bold text-sm text-white transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed ${
-                                    tradeSide === 'buy' ? 'bg-[#2ebd85] hover:bg-[#25a873]' : 'bg-[#f6465d] hover:bg-[#e53545]'
-                                }`}
-                            >
-                                {tradeSide === 'buy' ? `Mua ${currentSymbol}` : `Bán ${currentSymbol}`}
-                            </button>
-                        ) : (
-                            <button 
-                                onClick={handleLogin} 
-                                className="w-full py-3 bg-[#2ebd85] text-white font-bold rounded text-sm hover:bg-[#25a873] transition-colors"
-                            >
-                                Đăng nhập để giao dịch
-                            </button>
-                        )}
-
-                        {/* TRADE HISTORY PANEL */}
-                        <div className="mt-4">
-                            <button 
-                                onClick={() => setShowHistory(!showHistory)}
-                                className="w-full flex items-center justify-between py-2 text-xs text-zinc-500 hover:text-zinc-300 transition-colors"
-                            >
-                                <span className="font-bold">LỊCH SỬ GIAO DỊCH</span>
-                                <History className={`w-3 h-3 transition-transform ${showHistory ? 'rotate-180' : ''}`} />
-                            </button>
-                            
-                            {showHistory && (
-                                <div className="mt-2 border border-zinc-800 rounded-lg overflow-hidden">
-                                    <div className="max-h-48 overflow-y-auto">
-                                        {tradeHistory.length > 0 ? (
-                                            tradeHistory.slice(0, 10).map(trade => (
-                                                <div key={trade.id} className="flex justify-between items-center p-2 text-xs border-b border-zinc-800 last:border-b-0 hover:bg-zinc-800/30 transition-colors">
-                                                    <div className={`font-bold ${trade.side === 'BUY' ? 'text-[#2ebd85]' : 'text-[#f6465d]'}`}>
-                                                        {trade.side}
-                                                    </div>
-                                                    <div className="text-zinc-300 text-[11px]">
-                                                        {trade.amount} {trade.symbol}
-                                                    </div>
-                                                    <div className="text-zinc-400 text-[11px]">
-                                                        ${trade.price}
-                                                    </div>
-                                                    <div className="text-zinc-500 text-[10px]">
-                                                        {trade.time}
-                                                    </div>
-                                                </div>
-                                            ))
-                                        ) : (
-                                            <div className="p-4 text-center text-zinc-500 text-xs">
-                                                Chưa có giao dịch nào
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
+                    <div className="flex justify-between items-center mb-4 text-xs font-bold text-zinc-400">
+                        <button onClick={()=>setOrderType('limit')} className={orderType==='limit'?'text-white underline decoration-2 decoration-[#2ebd85]':'hover:text-white'}>Giới hạn</button>
+                        <button onClick={()=>setOrderType('market')} className={orderType==='market'?'text-white underline decoration-2 decoration-[#2ebd85]':'hover:text-white'}>Thị trường</button>
                     </div>
+
+                    {orderType === 'limit' ? (
+                        <TradeInput label="Giá (USDT)" value={priceInput} onChange={e=>setPriceInput(e.target.value)} onBlur={handlePriceBlur} unit="USDT" />
+                    ) : (
+                        <div className="mb-4"><div className="flex justify-between mb-1"><label className="text-[10px] text-zinc-400 font-bold">GIÁ (USDT)</label></div><div className="bg-[#1e2329] border border-zinc-700 rounded flex items-center px-3 h-10 opacity-50 cursor-not-allowed"><span className="text-sm font-medium text-zinc-400 italic">Giá thị trường tốt nhất</span></div></div>
+                    )}
+                    
+                    <TradeInput label="Số lượng" value={amountInput} onChange={handleAmountChange} unit={currentSymbol} />
+                    
+                    <div className="mb-6 px-1 mt-2">
+                        <input type="range" min="0" max="100" value={sliderValue} onChange={handleSliderChange} className="w-full h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer" style={{background: `linear-gradient(to right, ${tradeSide === 'buy' ? '#2ebd85' : '#f6465d'} ${sliderValue}%, #374151 ${sliderValue}%)`}} />
+                        <div className="flex justify-between mt-2 text-[10px] text-zinc-500 font-mono font-bold"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
+                    </div>
+
+                    <div className="flex justify-between text-xs mb-4 text-zinc-400">
+                        <span>Khả dụng</span>
+                        <span className="text-white font-bold">{tradeSide==='buy'?`${parseFloat(wallet.usdt).toFixed(2)} USDT`:`${parseFloat(wallet[currentSymbol.toLowerCase()]||0).toFixed(4)} ${currentSymbol}`}</span>
+                    </div>
+                    
+                    {user ? (
+                        <button onClick={executeTrade} className={`w-full py-3.5 rounded-lg font-bold text-white shadow-lg transition-all active:scale-95 ${tradeSide==='buy'?'bg-[#2ebd85] hover:bg-[#25a873]':'bg-[#f6465d] hover:bg-[#e53545]'}`}>
+                            {tradeSide === 'buy' ? `Mua ${currentSymbol}` : `Bán ${currentSymbol}`}
+                        </button>
+                    ) : (
+                        <button onClick={handleConnectWallet} className="w-full py-3.5 bg-zinc-800 text-white font-bold rounded-lg text-sm hover:bg-zinc-700 transition-colors">Đăng nhập ngay</button>
+                    )}
+                </div>
+            </div>
+
+            {/* 4. HISTORY & OPEN ORDERS */}
+            <div className="flex-1 bg-[#09090b] flex flex-col border-t border-zinc-800 h-[25%] min-h-0">
+                <div className="h-10 border-b border-zinc-800 flex items-center px-4 shrink-0 bg-[#09090b]">
+                    <button onClick={()=>setShowHistory(true)} className={`text-sm font-bold h-full px-4 border-b-2 transition-colors ${showHistory?'border-[#2ebd85] text-white':'border-transparent text-zinc-500'}`}>Lịch sử lệnh</button>
+                    <button onClick={()=>setShowHistory(false)} className={`text-sm font-bold h-full px-4 border-b-2 transition-colors ${!showHistory?'border-[#2ebd85] text-white':'border-transparent text-zinc-500'}`}>Lệnh mở ({openOrders.length})</button>
+                </div>
+                
+                <div className="flex-1 overflow-y-auto p-0">
+                    <table className="w-full text-left text-xs border-collapse">
+                        <thead className="sticky top-0 bg-[#09090b] z-10 text-zinc-500 border-b border-zinc-800">
+                            <tr>
+                                <th className="p-3 font-medium">Thời gian</th>
+                                <th className="p-3 font-medium">Cặp</th>
+                                <th className="p-3 font-medium">Loại</th>
+                                <th className="p-3 font-medium text-right">Giá</th>
+                                <th className="p-3 font-medium text-right">Lượng</th>
+                                <th className="p-3 font-medium text-right">Tổng (USDT)</th>
+                                <th className="p-3 font-medium text-right">Trạng thái</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {(showHistory ? tradeHistory : openOrders).map(t => (
+                                <tr key={t._id || t.id} className="border-b border-zinc-800/50 hover:bg-zinc-800/30 transition-colors">
+                                    <td className="p-3 text-zinc-400 font-mono">{new Date(t.time).toLocaleTimeString()}</td>
+                                    <td className="p-3 font-bold text-white">{t.pair}</td>
+                                    <td className={`p-3 font-bold uppercase ${t.side==='buy'?'text-[#2ebd85]':'text-[#f6465d]'}`}>{t.side === 'buy' ? 'Mua' : 'Bán'}</td>
+                                    <td className="p-3 text-right font-mono text-zinc-300">{parseFloat(t.price).toLocaleString()}</td>
+                                    <td className="p-3 text-right font-mono text-zinc-300">{parseFloat(t.amount).toLocaleString()}</td>
+                                    <td className="p-3 text-right font-mono text-white font-bold">{parseFloat(t.total).toLocaleString()}</td>
+                                    <td className="p-3 text-right">
+                                        {!showHistory ? (
+                                            <button onClick={()=>cancelOrder(t._id)} className="text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2 py-1 rounded border border-zinc-600">Hủy</button>
+                                        ) : (
+                                            <span className={`font-bold ${t.status==='Cancelled'?'text-zinc-500':'text-[#2ebd85]'}`}>{t.status === 'Cancelled' ? 'Đã hủy' : 'Thành công'}</span>
+                                        )}
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                    {(showHistory ? tradeHistory : openOrders).length === 0 && (
+                        <div className="flex flex-col items-center justify-center h-24 text-zinc-500 text-xs gap-2">
+                            <History className="w-6 h-6 opacity-20"/>
+                            <span>Chưa có dữ liệu</span>
+                        </div>
+                    )}
                 </div>
             </div>
         </div>
